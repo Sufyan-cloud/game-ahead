@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { filterEntries, groupByMonth, nextRelease, readFilters, tint, upcoming, writeFilters, type CalendarGame, type Filters } from "../lib/calendar.ts";
-import { along, outline, pickFlags, ridge, SAMPLES, timeline } from "../lib/horizon.ts";
+import { along, outline, pickFlags, ridge, SAMPLES, timeline, weekAround } from "../lib/horizon.ts";
 import { calendarFile } from "../lib/ics.ts";
 import { findSimilar } from "../lib/similar.ts";
 import type { Game } from "../lib/types.ts";
@@ -91,6 +91,18 @@ describe("the landscape", () => {
   it("keeps flags apart and starts with the most-read games", () => {
     const entries = upcoming([game("First", [["2027-03-04"]], { views: 9000 }), game("Too close", [["2027-03-06"]], { views: 8000 }), game("Second", [["2027-05-06"]], { views: 7000 })], today);
     expect(pickFlags(entries, line, 5, 0.05).map((f) => f.entry.game.title)).toEqual(["First", "Second"]);
+  });
+
+  it("finds the week around a day, even when nothing comes out", () => {
+    const entries = upcoming([game("Now", [["2026-12-15"]]), game("Before", [["2027-04-29"]]), game("After", [["2027-05-13"]])], today);
+    const week = (day: string) => {
+      const { from, to, games } = weekAround(day, entries, today);
+      return [from, to, ...games.map((entry) => entry.game.title)];
+    };
+    expect(week("2027-05-02")).toEqual(["2027-04-29", "2027-05-05", "Before"]);
+    expect(week("2027-05-06")).toEqual(["2027-05-03", "2027-05-09"]);
+    // Games that are out have left the calendar, so the first week starts today
+    expect(week("2026-12-01")).toEqual(["2026-12-15", "2026-12-21", "Now"]);
   });
 
   it("gives winter blue and leaves undated games grey", () => {

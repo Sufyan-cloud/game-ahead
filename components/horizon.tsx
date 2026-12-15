@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Entry } from "@/lib/calendar";
 import { tint } from "@/lib/calendar";
-import { along, heightAt, outline, pickFlags, ridge, scatter, timeline, type Flag, type Star } from "@/lib/horizon";
+import { along, heightAt, outline, pickFlags, ridge, scatter, timeline, weekAround, type Flag, type Star } from "@/lib/horizon";
 import { addDays, formatDayShort, formatMonth, formatMonthShort, formatWhen } from "@/lib/when";
 import { useMounted } from "./use-client-value";
 
@@ -20,8 +20,14 @@ type Props = {
 /** Marks the part of the calendar where nothing has a date */
 export const NIGHT = "night";
 
-/** The note beside the pointer. `share` is how far across it is, so the note never runs off the edge. */
-type Hint = { x: number; y: number; share: number; below: boolean; title: string; detail: string; names?: string[] };
+/**
+ * The note beside the pointer. `share` is how far across it is, so the note never runs off the edge.
+ * `games` is what the calendar showed at the time: once a filter changes, the note may be wrong.
+ */
+type Hint = { x: number; y: number; share: number; below: boolean; title: string; detail: string; names?: string[]; games: Entry[] };
+
+/** Is the sun or a mountain in front of this point? The faint mountains behind a filter don't count: stars show through them. */
+const covered = (x: number, y: number) => !!document.elementFromPoint(x, y)?.matches(".sun, .ridge path:not(.far)");
 
 /**
  * The year ahead as a landscape. Peaks are busy weeks, stars are games without a date, flags are the
@@ -71,6 +77,7 @@ export function Horizon({ today, dated, undated, shownDated, shownUndated }: Pro
       setMonth(night ? "" : day.slice(0, 7));
     };
     const onScroll = () => {
+      setHint(null); // what it pointed at has moved
       frame ||= requestAnimationFrame(update);
     };
     update();
@@ -83,46 +90,49 @@ export function Horizon({ today, dated, undated, shownDated, shownUndated }: Pro
     };
   }, [today, line, all, peak, shownDated]);
 
-  /** What's under the pointer: a star if there's one close by, otherwise the week below it */
-  function find(event: React.MouseEvent<HTMLElement>): { star?: Star; week?: string; hint: Hint } | null {
+  /**
+   * What's under the pointer: a star if you can see one close by, otherwise the week below it. Stars
+   * are looked up where they're drawn, because they sink as the page scrolls.
+   */
+  function find(event: React.MouseEvent<HTMLElement>): { star?: Star; week?: string; hint: Hint } {
     const box = event.currentTarget.getBoundingClientRect();
-    const [x, y] = [event.clientX - box.left, event.clientY - box.top];
+    const sky = event.currentTarget.querySelector(".stars")?.getBoundingClientRect();
     const folded = box.top < -box.height / 3;
-    let closest: { star: Star; distance: number } | null = null;
-    for (const star of stars) {
-      if (folded || !visible.has(star.entry.key)) continue;
-      const distance = Math.hypot(star.x * box.width - x, star.y * box.height * 0.8 - y);
-      if (distance < 14 && (!closest || distance < closest.distance)) closest = { star, distance };
+    let closest: { star: Star; distance: number; x: number; y: number } | null = null;
+    if (sky && !folded && !covered(event.clientX, event.clientY)) {
+      for (const star of stars) {
+        if (!visible.has(star.entry.key)) continue;
+        const [x, y] = [sky.left + star.x * sky.width, sky.top + star.y * sky.height];
+        const distance = Math.hypot(x - event.clientX, y - event.clientY);
+        if (distance < Math.min(14, closest?.distance ?? 14) && !covered(x, y)) closest = { star, distance, x: x - box.left, y: y - box.top };
+      }
     }
     if (closest) {
-      const { star } = closest;
-      const at = star.y * box.height * 0.8;
-      const below = at < 80;
-      return { star, hint: { x: star.x * box.width, y: at + (below ? 12 : -10), share: star.x, below, title: star.entry.game.title, detail: formatWhen(star.entry.release.when) } };
+      const { star, x, y } = closest;
+      const below = y < 80;
+      return { star, hint: { x, y: y + (below ? 12 : -10), share: star.x, below, title: star.entry.game.title, detail: formatWhen(star.entry.release.when), games: shownDated } };
     }
-    const day = addDays(line.start, Math.floor((x / box.width) * line.days));
-    const from = addDays(day, -3);
-    const to = addDays(day, 3);
-    const week = shownDated.filter(({ release }) => release.when >= from && release.when <= to);
-    if (!week.length) return null;
-    const names = [...week].sort((a, b) => b.game.views - a.game.views).slice(0, 3).map((entry) => entry.game.title);
+    const x = event.clientX - box.left;
+    const { from, to, games } = weekAround(addDays(line.start, Math.floor((x / box.width) * line.days)), shownDated, today);
+    const names = [...games].sort((a, b) => b.game.views - a.game.views).slice(0, 3).map((entry) => entry.game.title);
     const top = heightAt(shown, x / box.width, peak) * box.height * 0.48;
     return {
-      week: from,
+      week: games.length ? from : undefined,
       hint: {
         x, y: folded ? box.height + 56 : box.height - top - 14, share: x / box.width, below: folded,
-        title: `${week.length} ${week.length === 1 ? "game" : "games"}`, detail: `${formatDayShort(from)} to ${formatDayShort(to)}`, names,
+        title: games.length ? `${games.length} ${games.length === 1 ? "game" : "games"}` : "No games yet",
+        detail: `${formatDayShort(from)} to ${formatDayShort(to)}`, names, games: shownDated,
       },
     };
   }
 
   function follow(event: React.MouseEvent<HTMLElement>) {
     const found = find(event);
-    if (found?.star) router.push(`/games/${found.star.entry.game.id}/`);
-    else if (found?.week) {
+    if (found.star) router.push(`/games/${found.star.entry.game.id}/`);
+    else if (found.week) {
       const row = [...document.querySelectorAll<HTMLElement>("[data-day]")].find((r) => r.dataset.day! >= found.week!);
       row?.scrollIntoView({ block: "start" });
-    }
+    } else setHint(found.hint); // an empty week has nowhere to go, and a tap has no pointer to show the note
   }
 
   // The mountains rise once, when the site opens, and not each time you come back to this page
@@ -185,7 +195,7 @@ export function Horizon({ today, dated, undated, shownDated, shownUndated }: Pro
 
       </div>
 
-      {hint && (
+      {hint?.games === shownDated && (
         <div className={`hint ${hint.below ? "below" : ""}`} aria-hidden="true" style={{ left: hint.x, top: hint.y, "--shift": `${-hint.share * 100}%` } as React.CSSProperties}>
           <strong>{hint.title}</strong> <span>{hint.detail}</span>
           {hint.names?.map((name) => <div key={name}>{name}</div>)}

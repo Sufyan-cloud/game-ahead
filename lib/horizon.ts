@@ -52,6 +52,14 @@ export function outline(heights: number[], peak: number): string {
   return `M0,101 ${tops.join(" ")} L1000,101 Z`;
 }
 
+/** The seven days around a day, and what comes out in them. Games that are out have left the calendar, so a week never starts before today. */
+export function weekAround(day: string, entries: Entry[], today: string) {
+  const early = addDays(day, -3);
+  const from = early < today ? today : early;
+  const to = addDays(from, 6);
+  return { from, to, games: entries.filter(({ release }) => release.when >= from && release.when <= to) };
+}
+
 export type Flag = { entry: Entry; at: number };
 
 /** The most-read games, far enough apart for their names to fit. Nobody needs a flag for an obscure one. */
